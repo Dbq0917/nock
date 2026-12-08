@@ -697,6 +697,62 @@ describe('Recorder', () => {
       .and.include('  .matchHeader("x-foo", "bar")')
   })
 
+  it('records comma-separated request headers as segments in string output', async () => {
+    const { origin } = await servers.startHttpServer((request, response) => {
+      response.writeHead(200)
+      response.end()
+    })
+
+    nock.restore()
+    nock.recorder.clear()
+    nock.recorder.rec({
+      dont_print: true,
+      enable_reqheaders_recording: true,
+    })
+
+    await got(origin, {
+      headers: { 'accept-encoding': 'gzip, deflate, br' },
+    })
+
+    nock.restore()
+
+    const recorded = nock.recorder.play()
+    expect(recorded).to.have.lengthOf(1)
+    expect(recorded[0])
+      .to.be.a('string')
+      .and.include('  .matchHeader("accept-encoding", ["gzip","deflate","br"])')
+  })
+
+  it('records comma-separated request headers as an array in object output', async () => {
+    const { origin } = await servers.startHttpServer((request, response) => {
+      response.writeHead(200)
+      response.end()
+    })
+
+    nock.restore()
+    nock.recorder.clear()
+    nock.recorder.rec({
+      dont_print: true,
+      output_objects: true,
+      enable_reqheaders_recording: true,
+    })
+
+    await got(origin, {
+      headers: { 'accept-encoding': 'gzip, deflate, br' },
+    })
+
+    nock.restore()
+
+    const recorded = nock.recorder.play()
+    expect(recorded).to.have.lengthOf(1)
+    expect(recorded[0]).to.be.an('object')
+    expect(recorded[0].reqheaders['accept-encoding']).to.deep.equal([
+      'gzip',
+      'deflate',
+      'br',
+    ])
+  })
+
   it('records and replays gzipped nocks correctly', async () => {
     const exampleText = '<html><body>example</body></html>'
 

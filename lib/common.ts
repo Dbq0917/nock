@@ -280,6 +280,24 @@ function matchStringOrRegexp(
   return targetStr === String(pattern)
 }
 
+// Splits a comma-separated header field value (e.g. `gzip, deflate, br`)
+// into its individual segments. Surrounding whitespace around each segment
+// is removed so the result is independent of the spacing the sender used.
+function splitHeaderValueSegments(value: string): string[] {
+  return value
+    .split(',')
+    .map(segment => segment.trim())
+    .filter(segment => segment !== '')
+}
+
+// Normalizes a string or an array of strings into the segment shape used by
+// both the recorder (when writing definitions) and the matcher (when
+// verifying incoming requests), guaranteeing both sides expand identically.
+function headerValueSegments(value: string | string[]): string[] {
+  const values = Array.isArray(value) ? value : [value]
+  return values.flatMap(entry => splitHeaderValueSegments(String(entry)))
+}
+
 function formatQueryValue(
   key: string,
   value: any,
@@ -523,6 +541,7 @@ export {
   headersFieldNamesToLowerCase,
   headersFieldsArrayToLowerCase,
   headersInputToRawArray,
+  headerValueSegments,
   isContentEncoded,
   isJSONContent,
   isPlainObject,

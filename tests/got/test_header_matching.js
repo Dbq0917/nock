@@ -569,6 +569,123 @@ describe('Header matching', () => {
       expect(body.code).to.equal('ERR_NOCK_NO_MATCH')
     })
   })
+
+  describe('segment-based header matching', () => {
+    it('matches a comma-separated string regardless of segment order', async () => {
+      const scope = nock('http://example.test')
+        .get('/')
+        .matchHeader('accept-encoding', 'gzip, deflate')
+        .reply()
+
+      const { statusCode } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'deflate, gzip' },
+      })
+
+      expect(statusCode).to.equal(200)
+      scope.done()
+    })
+
+    it('matches when the request omits the space after commas', async () => {
+      const scope = nock('http://example.test')
+        .get('/')
+        .matchHeader('accept-encoding', 'gzip, deflate, br')
+        .reply()
+
+      const { statusCode } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'gzip,deflate,br' },
+      })
+
+      expect(statusCode).to.equal(200)
+      scope.done()
+    })
+
+    it('matches an array definition regardless of order and spacing', async () => {
+      const scope = nock('http://example.test')
+        .get('/')
+        .matchHeader('accept-encoding', ['gzip', 'deflate', 'br'])
+        .reply()
+
+      const { statusCode } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'br,gzip,deflate' },
+      })
+
+      expect(statusCode).to.equal(200)
+      scope.done()
+    })
+
+    it('matches when the request carries additional segments', async () => {
+      const scope = nock('http://example.test')
+        .get('/')
+        .matchHeader('accept-encoding', ['gzip', 'deflate'])
+        .reply()
+
+      const { statusCode } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'gzip, deflate, br, zstd' },
+      })
+
+      expect(statusCode).to.equal(200)
+      scope.done()
+    })
+
+    it('does not match when a defined segment is missing', async () => {
+      nock('http://example.test')
+        .get('/')
+        .matchHeader('accept-encoding', ['gzip', 'deflate'])
+        .reply()
+
+      const { statusCode, body } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'gzip' },
+        responseType: 'json',
+      }).catch(err => err.response)
+
+      expect(statusCode).to.equal(501)
+      expect(body.code).to.equal('ERR_NOCK_NO_MATCH')
+    })
+
+    it('keeps strict whole-string equality for single-segment values', async () => {
+      nock('http://example.test')
+        .get('/')
+        .matchHeader('accept', 'application/json')
+        .reply()
+
+      const { statusCode, body } = await got('http://example.test/', {
+        headers: { accept: 'application/json, text/plain' },
+        responseType: 'json',
+      }).catch(err => err.response)
+
+      expect(statusCode).to.equal(501)
+      expect(body.code).to.equal('ERR_NOCK_NO_MATCH')
+    })
+
+    it('still matches the legacy glued string exactly', async () => {
+      const scope = nock('http://example.test')
+        .get('/')
+        .matchHeader('accept-encoding', 'gzip, deflate')
+        .reply()
+
+      const { statusCode } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'gzip, deflate' },
+      })
+
+      expect(statusCode).to.equal(200)
+      scope.done()
+    })
+
+    it('applies segment matching to reqheaders definitions', async () => {
+      const scope = nock('http://example.test', {
+        reqheaders: { 'accept-encoding': ['gzip', 'deflate'] },
+      })
+        .get('/')
+        .reply()
+
+      const { statusCode } = await got('http://example.test/', {
+        headers: { 'accept-encoding': 'deflate,gzip' },
+      })
+
+      expect(statusCode).to.equal(200)
+      scope.done()
+    })
+  })
 })
 
 it('header manipulation', done => {

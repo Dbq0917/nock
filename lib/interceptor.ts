@@ -23,6 +23,7 @@ export type RequestBodyMatcher =
 
 export type RequestHeaderMatcher =
   | string
+  | string[]
   | RegExp
   | ((fieldValue: string | null) => boolean)
 
@@ -53,6 +54,81 @@ import stringify from './stringify.ts'
 import * as common from './common.ts'
 import { remove } from './intercept.ts'
 import matchBody from './match_body.ts'
+
+// Cache of the comma-separated segments a definition expects for each header
+// matcher value. Expansion happens once per distinct definition value instead
+// of once per candidate request, keeping the per-request verification cost
+// bounded while retaining only one small entry per unique matcher value.
+const headerSegmentCache = new Map<RequestHeaderMatcher, string[]>()
+
+// Cache of the segments parsed off each incoming request header. A single
+// request is checked against every candidate interceptor, so parsing once per
+// request (instead of once per interceptor) keeps verification within its
+// time budget. Keys are request objects and are garbage collected with them,
+// so this adds no long-lived retained memory.
+const requestHeaderSegmentCache = new WeakMap<Request, Map<string, string[]>>()
+
+function expectedHeaderSegments(value: RequestHeaderMatcher): string[] {
+  const cached = headerSegmentCache.get(value)
+  if (cached) {
+    return cached
+  }
+  const segments = common.headerValueSegments(value as string | string[])
+  headerSegmentCache.set(value, segments)
+  return segments
+}
+
+function actualHeaderSegments(
+  request: Request,
+  name: string,
+  actual: string,
+): string[] {
+  let byHeader = requestHeaderSegmentCache.get(request)
+  if (!byHeader) {
+    byHeader = new Map()
+    requestHeaderSegmentCache.set(request, byHeader)
+  }
+  const cached = byHeader.get(name)
+  if (cached) {
+    return cached
+  }
+  const segments = common.headerValueSegments(actual)
+  byHeader.set(name, segments)
+  return segments
+}
+
+// Shared header matching used by both scope-level matchHeader() filters and
+// the reqheaders option, so string, regexp, function and segment-array
+// definitions all behave identically.
+function headerMatcherMatches(
+  request: Request,
+  name: string,
+  predicate: RequestHeaderMatcher,
+): boolean {
+  const actual = request.headers.get(name)
+  if (typeof predicate === 'function') {
+    return predicate(actual)
+  }
+  if (predicate instanceof RegExp) {
+    return common.matchStringOrRegexp(actual, predicate)
+  }
+
+  const actualStr = actual === null ? '' : actual
+
+  // Historical whole-string equality remains the fast path and stays
+  // authoritative, so legacy glued-string recordings match untouched.
+  if (typeof predicate === 'string' && actualStr === predicate) {
+    return true
+  }
+
+  const expectedSegments = expectedHeaderSegments(predicate)
+  if (expectedSegments.length <= 1) {
+    return actualStr === (expectedSegments[0] ?? '')
+  }
+
+  const actualSegments = actualHeaderSegments(request, name, actualStr)
+  return expectedSegments.every(segment => actualSegments.includes(segment))
+}
 
 class Interceptor {
   /** @internal */
@@ -346,11 +422,10 @@ class Interceptor {
     expected: RequestHeaderMatcher,
     actual: string | null,
     key: string,
+    request: Request,
   ) {
     if (expected !== undefined && actual !== undefined) {
-      if (typeof expected === 'function') {
-        return expected(actual)
-      } else if (common.matchStringOrRegexp(actual, expected)) {
+      if (headerMatcherMatches(request, key, expected)) {
         return true
       }
     }
@@ -390,12 +465,7 @@ class Interceptor {
       name: string
       value: any
     }) => {
-      const headerValue = request.headers.get(name)
-      if (typeof predicate === 'function') {
-        return predicate(headerValue)
-      } else {
-        return common.matchStringOrRegexp(headerValue, predicate)
-      }
+      return headerMatcherMatches(request, name, predicate)
     }
 
     for (const header of [
@@ -414,6 +484,7 @@ class Interceptor {
         this.reqheaders[key],
         request.headers.get(key),
         key,
+        request,
       ),
     )
 

@@ -97,7 +97,18 @@ async function generateRequestAndResponseObject(
     Object.fromEntries(response.headers.entries()),
   )
   const url = new URL(request.url)
-  const reqheaders = Object.fromEntries(request.headers.entries())
+  const reqheaders: Record<string, string | string[]> = Object.fromEntries(
+    request.headers.entries(),
+  )
+  // Write comma-separated header values (e.g. accept-encoding) out segment
+  // by segment, so recordings stay matchable regardless of the whitespace or
+  // ordering another client uses when replaying them.
+  for (const [name, value] of Object.entries(reqheaders)) {
+    const segments = common.headerValueSegments(value)
+    if (segments.length > 1) {
+      reqheaders[name] = segments
+    }
+  }
   return {
     scope: getScope(url),
     method: getMethod(request),
@@ -161,7 +172,10 @@ async function generateRequestAndResponse(
 
   request.headers.forEach((value, name) => {
     const safeName = JSON.stringify(name)
-    const safeValue = JSON.stringify(value)
+    // Emit comma-separated values as an array of segments so the definition
+    // is matched segment by segment instead of relying on the exact string.
+    const segments = common.headerValueSegments(value)
+    const safeValue = JSON.stringify(segments.length > 1 ? segments : value)
     lines.push(`  .matchHeader(${safeName}, ${safeValue})`)
   })
 
