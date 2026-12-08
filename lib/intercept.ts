@@ -5,6 +5,11 @@ import { intercept as debug } from './debug.ts'
 import * as builtinMock from './interceptors/builtin.ts'
 
 let allInterceptors: Record<string, any> = {}
+// Entries that can match requests outside their own base path: scopes defined
+// with a RegExp, or scopes having a `filteringScope` option. Kept in
+// registration order so first-registered-wins semantics are preserved.
+let wildcardEntries: any[] = []
+let registrationCounter = 0
 let allowNetConnect: RegExp | { test: (url: string) => boolean } | undefined
 let _isActive = false
 
@@ -41,27 +46,46 @@ function isOff() {
 }
 
 function addInterceptor(
-  key: string,
+  key: string | RegExp,
   interceptor: Interceptor,
   scope: Scope,
   scopeOptions: Record<string, any>,
   host: string,
 ) {
-  if (!(key in allInterceptors)) {
-    allInterceptors[key] = { key, interceptors: [] }
+  const entryKey = key as string
+  if (!(entryKey in allInterceptors)) {
+    allInterceptors[entryKey] = {
+      key,
+      interceptors: [],
+      seq: registrationCounter++,
+    }
   }
+  const entry = allInterceptors[entryKey]
   interceptor.__nock_scope = scope
 
   //  We need scope's key and scope options for scope filtering function (if defined)
-  interceptor.__nock_scopeKey = key
+  interceptor.__nock_scopeKey = key as string
   interceptor.__nock_scopeOptions = scopeOptions
   //  We need scope's host for setting correct request headers for filtered scopes.
   interceptor.__nock_scopeHost = host
   interceptor.interceptionCounter = 0
 
-  if (scopeOptions.allowUnmocked) allInterceptors[key].allowUnmocked = true
+  if (scopeOptions.allowUnmocked) entry.allowUnmocked = true
 
-  allInterceptors[key].interceptors.push(interceptor)
+  if (
+    (key instanceof RegExp || scopeOptions.filteringScope) &&
+    !entry.isWildcard
+  ) {
+    entry.isWildcard = true
+    // Keep the list ordered by registration sequence. Entries usually become
+    // wildcards right when created, but an existing string-keyed entry can
+    // gain its first `filteringScope` interceptor much later.
+    let i = wildcardEntries.length
+    while (i > 0 && wildcardEntries[i - 1].seq > entry.seq) i--
+    wildcardEntries.splice(i, 0, entry)
+  }
+
+  entry.interceptors.push(interceptor)
 }
 
 function remove(interceptor: Interceptor) {
@@ -90,6 +114,7 @@ function removeAll() {
     })
   })
   allInterceptors = {}
+  wildcardEntries = []
 }
 
 function interceptorsFor(url: URL) {
@@ -101,11 +126,20 @@ function interceptorsFor(url: URL) {
 
   debug('filtering interceptors for basepath', basePath)
 
-  // First try to use filteringScope if any of the interceptors has it defined.
-  for (const { key, interceptors, allowUnmocked } of Object.values(
-    allInterceptors,
-  )) {
-    for (const interceptor of interceptors) {
+  // Fast path: a string key can only match its own base path, so the exact
+  // entry is found with a plain property lookup instead of scanning every key.
+  const exactEntry = allInterceptors[basePath]
+  let candidate =
+    exactEntry && exactEntry.key === basePath ? exactEntry : undefined
+
+  // Only wildcard entries (RegExp keys or `filteringScope`) can match a base
+  // path other than their own. Walk them in registration order; an entry
+  // registered after the candidate can never take precedence over it.
+  for (const entry of wildcardEntries) {
+    if (candidate && entry.seq > candidate.seq) break
+
+    // First try to use filteringScope if any of the interceptors has it defined.
+    for (const interceptor of entry.interceptors) {
       const { filteringScope } = interceptor.__nock_scopeOptions
 
       // If scope filtering function is defined and returns a truthy value then
@@ -115,36 +149,41 @@ function interceptorsFor(url: URL) {
 
         // Keep the filtered scope (its key) to signal the rest of the module
         // that this wasn't an exact but filtered match.
-        interceptors.forEach((ic: Interceptor) => {
+        entry.interceptors.forEach((ic: Interceptor) => {
           ic.__nock_filteredScope = ic.__nock_scopeKey
         })
-        return interceptors
+        return entry.interceptors
       }
     }
 
-    if (common.matchStringOrRegexp(basePath, key)) {
-      if (allowUnmocked && interceptors.length === 0) {
-        debug('matched base path with allowUnmocked (no matching interceptors)')
-        return [
-          {
-            options: { allowUnmocked: true },
-            matchOrigin() {
-              return false
-            },
-          },
-        ]
-      } else {
-        debug(
-          `matched base path (${interceptors.length} interceptor${
-            interceptors.length > 1 ? 's' : ''
-          })`,
-        )
-        return interceptors
-      }
+    if (common.matchStringOrRegexp(basePath, entry.key)) {
+      // Entries are ordered by registration, so nothing later can win.
+      if (!candidate || entry.seq < candidate.seq) candidate = entry
+      break
     }
   }
 
-  return undefined
+  if (!candidate) return undefined
+
+  const { interceptors, allowUnmocked } = candidate
+  if (allowUnmocked && interceptors.length === 0) {
+    debug('matched base path with allowUnmocked (no matching interceptors)')
+    return [
+      {
+        options: { allowUnmocked: true },
+        matchOrigin() {
+          return false
+        },
+      },
+    ]
+  }
+
+  debug(
+    `matched base path (${interceptors.length} interceptor${
+      interceptors.length > 1 ? 's' : ''
+    })`,
+  )
+  return interceptors
 }
 
 import { Interceptor as InterceptorClass } from './interceptor.ts'
